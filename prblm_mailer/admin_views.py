@@ -2,14 +2,22 @@
 
 A separate page from the snippet editor so "write it" and "send it" stay distinct.
 Sending is synchronous — one Mailgun batch call covers 1000 recipients.
+
+"Send later" only stores a time; `scheduler.py` does the sending. The campaign pages are
+in `campaign_views.py`.
 """
+import datetime
 import pathlib
 import re
 
+from django.conf import settings
 from django.contrib import messages
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.utils import timezone
 from wagtail.admin.auth import require_admin_access
+
+from . import campaigns
 
 # What each non-live delivery mode actually did, for the admin success message —
 # so a dry run doesn't misleadingly say "sent". None ⇒ a real Mailgun send.
@@ -30,13 +38,29 @@ def send_newsletter(request, pk):
     from .models import Broadcast, SubscriberTag
 
     broadcast = get_object_or_404(Broadcast, pk=pk)
+    sendable = not broadcast.campaign_id and broadcast.status in Broadcast.SENDABLE
 
     if request.method == "POST":
         action = request.POST.get("action")
 
+        if action == "unschedule":
+            # Conditional, so it can't pull back one that cron has just started sending.
+            if Broadcast.objects.filter(pk=pk, status=Broadcast.STATUS_SCHEDULED).update(
+                status=Broadcast.STATUS_DRAFT, scheduled_at=None, updated_at=timezone.now(),
+            ):
+                messages.success(request, "Schedule cancelled. It's a draft again.")
+            else:
+                messages.error(request, "It is no longer scheduled, so there was nothing to cancel.")
+            return redirect(reverse("prblm_mailer_send", args=[pk]))
+
+        if action == "retry_unknown" and sendable:
+            count = sending.forget_unknown(broadcast)
+            messages.success(request, f"{count} subscriber(s) will be included in the next send.")
+            return redirect(reverse("prblm_mailer_send", args=[pk]))
+
         if action == "proceed":
-            if broadcast.is_sent:
-                messages.error(request, "This newsletter has already been sent.")
+            if not sendable:
+                messages.error(request, "This newsletter can't be sent from here right now.")
                 return redirect(reverse("prblm_mailer_send", args=[pk]))
 
             chosen = SubscriberTag.objects.filter(pk__in=request.POST.getlist("groups"))
@@ -49,7 +73,8 @@ def send_newsletter(request, pk):
 
             broadcast.send_to_tags.set(chosen)
             broadcast.include_ungrouped = ungrouped
-            broadcast.save(update_fields=["include_ungrouped", "updated_at"])
+            broadcast.audience_lost = False
+            broadcast.save(update_fields=["include_ungrouped", "audience_lost", "updated_at"])
             return redirect(reverse("prblm_mailer_confirm", args=[pk]))
 
         if action == "test":
@@ -77,14 +102,21 @@ def send_newsletter(request, pk):
 
     # Never narrowed → everyone → show every box ticked, not an empty-looking form.
     chosen_ids = set(broadcast.send_to_tags.values_list("pk", flat=True))
-    untouched = not chosen_ids and not broadcast.include_ungrouped
+    untouched = (not chosen_ids and not broadcast.include_ungrouped
+                 and not broadcast.audience_lost)
     group_choices = [
         {"tag": tag, "checked": untouched or tag.pk in chosen_ids}
         for tag in SubscriberTag.objects.all()
     ]
 
+    from .campaigns import unknown_count
+    from .scheduler import stalled
+
     return render(request, "prblm_mailer/send_newsletter.html", {
         "broadcast": broadcast,
+        "sendable": sendable,
+        "unknown": unknown_count(broadcast),
+        "stalled": stalled(),
         "group_choices": group_choices,
         "include_ungrouped": untouched or broadcast.include_ungrouped,
         "preview_html": preview_html,
@@ -99,8 +131,12 @@ def confirm_send(request, pk):
     from .models import Broadcast
 
     broadcast = get_object_or_404(Broadcast, pk=pk)
-    if broadcast.is_sent:
-        messages.info(request, "This newsletter has already been sent.")
+    if broadcast.campaign_id or broadcast.status not in Broadcast.SENDABLE:
+        messages.info(request, "This newsletter can't be sent from here right now.")
+        return redirect(reverse("prblm_mailer_send", args=[pk]))
+
+    if broadcast.audience_lost:
+        messages.error(request, "The group this was for has been deleted. Choose the groups again.")
         return redirect(reverse("prblm_mailer_send", args=[pk]))
 
     recipient_count = audience.resolve(broadcast).count()
@@ -109,6 +145,8 @@ def confirm_send(request, pk):
         if recipient_count == 0:
             messages.error(request, "Nobody to send to — nothing was sent.")
             return redirect(reverse("prblm_mailer_send", args=[pk]))
+        if request.POST.get("action") == "schedule":
+            return _schedule(request, broadcast)
         try:
             sending.send_broadcast(broadcast.pk)
             broadcast.refresh_from_db()
@@ -134,7 +172,36 @@ def confirm_send(request, pk):
         "audience_label": audience.describe(broadcast),
         "groups": broadcast.send_to_tags.all(),
         "include_ungrouped": broadcast.include_ungrouped,
+        "time_zone": timezone.get_default_timezone_name(),
     })
+
+
+def _schedule(request, broadcast):
+    """Store a "send later" time. Read in the site's time zone, not the admin's own."""
+    from . import alerts
+    from .models import Broadcast
+
+    back = redirect(reverse("prblm_mailer_confirm", args=[broadcast.pk]))
+    if not settings.USE_TZ:
+        messages.error(request, campaigns.NEEDS_TIME_ZONES)
+        return back
+    try:
+        when = timezone.make_aware(
+            datetime.datetime.fromisoformat(
+                f"{request.POST.get('date', '')}T{request.POST.get('time', '')}"),
+            timezone.get_default_timezone())
+    except ValueError:
+        messages.error(request, "Pick a date and a time.")
+        return back
+    if when <= timezone.now():
+        messages.error(request, "That time has already passed. Pick a later one.")
+        return back
+    if Broadcast.objects.filter(pk=broadcast.pk, status__in=Broadcast.SENDABLE).update(
+        status=Broadcast.STATUS_SCHEDULED, scheduled_at=when, error="", updated_at=timezone.now(),
+    ):
+        alerts.settle(broadcast)
+        messages.success(request, "Scheduled. Whoever is in the chosen groups at that moment gets it.")
+    return redirect(reverse("prblm_mailer_send", args=[broadcast.pk]))
 
 
 @require_admin_access

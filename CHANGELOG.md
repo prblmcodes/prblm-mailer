@@ -3,6 +3,30 @@
 All notable changes, newest first. Each version is a git tag; what to do when moving between
 versions is in [docs/upgrading.md](docs/upgrading.md).
 
+## 0.7.0b1 — 2026-12-27
+
+### Added
+- **Send later**: schedule a newsletter for a date and time.
+- **Email templates**: start a newsletter from a saved design, or save any newsletter as one.
+- **Campaigns**: a series of emails, a fixed number of days apart or on dates you pick, with
+  pausing, per-person progress and three choices for people who join late.
+- **Alerts** in the admin and by email (`ALERT_EMAIL`) when a campaign isn't started, is paused
+  near a send date, fails or finishes.
+- `manage.py send_scheduled`, which sends whatever is due, and `manage.py setup_cron`, which adds
+  the cron job that runs it. The docs cover Docker and managed platforms too.
+
+### Changed
+- One **Prblm Mailer** entry in the admin menu, holding Newsletters, Campaigns, Email templates
+  and Subscribers.
+
+### Fixed
+- Confirming a subscription, or unsubscribing through the email's link, erased the subscriber's
+  name.
+- Sending a failed newsletter again could repeat it to people who already had it. Every
+  recipient is now recorded before the email goes out, and nobody is sent it twice.
+- The Send, confirm and CSV import pages showed no title at the top.
+- In `console` and `local` modes, failed recipients were subtracted twice from the sent count.
+
 ## 0.6.1b1 — 2026-11-26
 
 ### Fixed

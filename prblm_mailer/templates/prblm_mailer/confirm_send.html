@@ -9,7 +9,7 @@
   open the way a blocked dialog does.
 {% endcomment %}
 {% block content %}
-  {% include "wagtailadmin/shared/headers/slim_header.html" with title="Confirm send" subtitle=broadcast.subject icon="mail" %}
+  {% include "wagtailadmin/shared/header.html" with title="Confirm send" subtitle=broadcast.subject icon="mail" %}
 
   <div class="nice-padding" style="max-width: 700px;">
 
@@ -66,6 +66,17 @@
         <button type="submit" class="button">
           Send now to {{ recipient_count }} subscriber{{ recipient_count|pluralize }}
         </button>
+      </form>
+
+      <h2 style="margin-top:2.5rem;">Or send it later</h2>
+      <p class="help">Goes to whoever is in these groups at that moment, so the number can change.
+        Times are in the site's time zone ({{ time_zone }}).</p>
+      <form method="post" style="display:flex; gap:.75rem; align-items:flex-end; flex-wrap:wrap;">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="schedule">
+        <div><label for="date">Date</label><br><input type="date" name="date" id="date" required></div>
+        <div><label for="time">Time</label><br><input type="time" name="time" id="time" value="09:00" required></div>
+        <button type="submit" class="button button-secondary">Schedule</button>
       </form>
 
     {% endif %}

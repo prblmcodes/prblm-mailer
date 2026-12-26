@@ -1,0 +1,6 @@
+/* Wagtail keeps date and time boxes narrow; here they fill their half, or the whole row.
+   Loaded only with the campaign settings form. */
+.w-field:has([name="start_date"]),
+.w-field:has([name="send_time"]) { display: block; }
+.w-field [name="start_date"],
+.w-field [name="send_time"] { width: 100%; }

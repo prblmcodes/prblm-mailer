@@ -1,0 +1,31 @@
+{% extends "wagtailadmin/base.html" %}
+{% load prblm_mailer_tags %}
+{% block titletag %}Newsletter alerts{% endblock %}
+{% block content %}
+  {% include "wagtailadmin/shared/header.html" with title="Newsletter alerts" icon="warning" %}
+  <div class="nice-padding" style="max-width:900px;">
+    {% if rows %}
+      <table class="listing" style="width:100%;">
+        <thead><tr><th>When</th><th>What</th><th></th></tr></thead>
+        <tbody>
+          {% for alert, url in rows %}
+            <tr>
+              <td style="white-space:nowrap; vertical-align:top;">{{ alert.created_at|site_time }}</td>
+              <td>{{ alert.message|linebreaksbr }}<br><a href="{{ url }}">Open</a></td>
+              <td style="vertical-align:top;">
+                <form method="post">{% csrf_token %}
+                  <button type="submit" name="alert" value="{{ alert.pk }}" class="button button-small button-secondary">Dismiss</button>
+                </form>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      <form method="post" style="margin-top:1rem;">{% csrf_token %}
+        <button type="submit" name="alert" value="all" class="button button-secondary">Dismiss all</button>
+      </form>
+    {% else %}
+      <p>Nothing needs your attention.</p>
+    {% endif %}
+  </div>
+{% endblock %}

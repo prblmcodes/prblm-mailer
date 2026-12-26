@@ -1,10 +1,10 @@
 {% extends "wagtailadmin/base.html" %}
-{% load wagtailadmin_tags %}
+{% load wagtailadmin_tags prblm_mailer_tags %}
 
 {% block titletag %}Send: {{ broadcast.subject }}{% endblock %}
 
 {% block content %}
-  {% include "wagtailadmin/shared/headers/slim_header.html" with title="Send newsletter" subtitle=broadcast.subject icon="mail" %}
+  {% include "wagtailadmin/shared/header.html" with title="Send newsletter" subtitle=broadcast.subject icon="mail" %}
 
   {% comment %}
     Two columns: everything actionable on the left, a sticky live preview on the
@@ -17,7 +17,41 @@
       {# ---------------- LEFT: info + actions ---------------- #}
       <div style="flex:1 1 460px; min-width:0;">
 
-        {% if broadcast.is_sent %}
+        {% if stalled %}{% include "prblm_mailer/_stalled.html" %}{% endif %}
+
+        {% if broadcast.campaign_id %}
+          <div class="help-block help-info">
+            <p>This email belongs to the campaign
+              <a href="{% url 'prblm_mailer_campaign' broadcast.campaign_id %}"><strong>{{ broadcast.campaign.name }}</strong></a>,
+              which decides when it goes out and to whom.</p>
+          </div>
+        {% elif broadcast.status == "scheduled" %}
+          <div class="help-block help-info">
+            <p>Scheduled for <strong>{{ broadcast.scheduled_at|site_time }}</strong>.
+              Cancel the schedule to edit it or change the time.</p>
+            <form method="post" style="margin-top:.5rem;">
+              {% csrf_token %}
+              <button type="submit" name="action" value="unschedule" class="button">Cancel the schedule</button>
+            </form>
+          </div>
+        {% elif broadcast.status == "sending" %}
+          <div class="help-block help-info"><p>This is being sent right now.</p></div>
+        {% elif broadcast.error %}
+          <div class="help-block help-critical"><p><strong>Not sent.</strong> {{ broadcast.error }}</p></div>
+        {% endif %}
+        {% if unknown and sendable %}
+          <div class="help-block help-warning">
+            <p>For {{ unknown }} subscriber{{ unknown|pluralize }} we never heard whether the email went out,
+              so another send will leave them out. Include them again only if you've checked
+              (in Mailgun's log, say) that they didn't get it; otherwise they receive it twice.</p>
+            <form method="post" style="margin-top:.5rem;">
+              {% csrf_token %}
+              <button type="submit" name="action" value="retry_unknown" class="button button-secondary">Include them again</button>
+            </form>
+          </div>
+        {% endif %}
+
+        {% if broadcast.is_sent and not broadcast.campaign_id %}
           <div class="help-block help-info">
             <p>
               Already sent on {{ broadcast.sent_at }} to
@@ -30,7 +64,9 @@
               <button type="submit" class="button">Duplicate to send again</button>
             </form>
           </div>
+        {% endif %}
 
+        {% if broadcast.is_sent %}
           {% comment %} Who it went to — frozen at send time, as a plain table. {% endcomment %}
           <section style="margin-bottom: 2.5rem;">
             <h2>Audience</h2>
@@ -109,17 +145,30 @@
           </form>
         </section>
 
+        <section style="margin-bottom: 2.5rem;">
+          <h2>Save as a template</h2>
+          <p class="help">Keep this design to start other emails from. It's a copy: changing one never changes the other.</p>
+          <form method="post" action="{% url 'prblm_mailer_save_template' broadcast.pk %}" style="display:flex; gap:.5rem; align-items:flex-end; flex-wrap:wrap;">
+            {% csrf_token %}
+            <div>
+              <label for="template_name">Template name</label><br>
+              <input type="text" name="name" id="template_name" required maxlength="255" style="min-width: 18rem;">
+            </div>
+            <button type="submit" class="button button-secondary">Save template</button>
+          </form>
+        </section>
+
         {% comment %}
           Audience is chosen here, not in the editor: picked moments before sending, it
           always reflects the groups that exist right now. The ticked boxes are submitted
           *with* Proceed, so the confirmation page is built from exactly what's on screen.
         {% endcomment %}
-        {% if not broadcast.is_sent %}
+        {% if sendable %}
           <section style="margin-bottom: 2.5rem;">
             <h2>Who gets it</h2>
             <p class="help">
               Everything ticked = your whole list. Untick to send to fewer people.
-              You'll see the exact recipient count on the next page before anything is sent.
+              You'll see the exact recipient count on the next page before anything is sent, and can send it now or pick a time.
             </p>
             <form method="post">
               {% csrf_token %}

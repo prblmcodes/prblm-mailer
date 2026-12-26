@@ -1,4 +1,4 @@
-"""Wagtail admin wiring: Newsletters + Subscribers snippets, the Send page, the
+"""Wagtail admin wiring: Newsletters, Campaigns, Templates + Subscribers, the Send page, the
 Save & send button, and the block-editor CSS/JS."""
 from django.contrib import messages
 from django.shortcuts import redirect
@@ -9,11 +9,11 @@ from wagtail.admin.action_menu import ActionMenuItem
 from wagtail.admin.widgets import HeaderButton
 from wagtail.snippets.models import register_snippet
 from wagtail.snippets.views.snippets import (
-    CreateView, EditView, IndexView, InspectView, SnippetViewSet,
+    CreateView, EditView, IndexView, InspectView, SnippetViewSet, SnippetViewSetGroup,
 )
 
-from . import admin_views
-from .models import Broadcast, Subscriber
+from . import admin_views, campaign_views
+from .models import Broadcast, Campaign, EmailTemplate, Subscriber
 
 # The "Save & send" submit button: saves like a normal save, then redirects to send.
 SEND_ACTION = "action-send-newsletter"
@@ -23,6 +23,8 @@ class _SaveAndSendMixin:
     def get_success_url(self):
         if SEND_ACTION in self.request.POST and getattr(self, "object", None):
             return reverse("prblm_mailer_send", args=[self.object.pk])
+        if getattr(self, "object", None) and self.object.campaign_id:
+            return reverse("prblm_mailer_campaign", args=[self.object.campaign_id])
         return super().get_success_url()
 
 
@@ -32,17 +34,41 @@ class BroadcastCreateView(_SaveAndSendMixin, CreateView):
 
 class BroadcastEditView(_SaveAndSendMixin, EditView):
     def dispatch(self, request, *args, **kwargs):
-        # A sent newsletter is locked (a permanent record of what went out). Send
-        # the editor to the read-only Send page instead, on GET and POST.
-        obj = Broadcast.objects.filter(pk=kwargs.get("pk")).first()
-        if obj is not None and obj.is_sent:
-            messages.info(
-                request,
-                "This newsletter has already been sent, so it's read-only. "
-                "Use Duplicate to make an editable copy.",
-            )
+        # A sent newsletter is a permanent record; a scheduled one, or one in a running
+        # campaign, could go out half-edited. Answer both GET and POST elsewhere.
+        obj = Broadcast.objects.select_related("campaign").filter(pk=kwargs.get("pk")).first()
+        if obj is not None and obj.edit_block:
+            messages.info(request, obj.edit_block)
+            if obj.campaign_id:
+                return redirect("prblm_mailer_campaign", pk=obj.campaign_id)
             return redirect("prblm_mailer_send", pk=obj.pk)
+        if obj is not None and obj.campaign_id and request.method == "GET" and obj.deliveries.exists():
+            messages.warning(
+                request,
+                f"{obj.emails_sent or 'Some'} people already got the earlier version. Changes "
+                "only reach people who haven't had this email yet.",
+            )
         return super().dispatch(request, *args, **kwargs)
+
+
+class _NoticesMixin:
+    """Say on our listings when something needs attention: the places an admin already
+    looks, rather than one more menu item to remember."""
+
+    def get(self, request, *args, **kwargs):
+        if not getattr(self, "results_only", False):
+            campaign_views.show_notices(request)
+        return super().get(request, *args, **kwargs)
+
+
+class BroadcastIndexView(_NoticesMixin, IndexView):
+    def get_header_buttons(self):
+        buttons = super().get_header_buttons()
+        buttons.append(HeaderButton(
+            "New from template", url=reverse("prblm_mailer_use_template"),
+            icon_name="copy", priority=20,
+        ))
+        return buttons
 
 
 class BroadcastViewSet(SnippetViewSet):
@@ -50,11 +76,11 @@ class BroadcastViewSet(SnippetViewSet):
     icon = "mail"
     menu_label = "Newsletters"
     menu_name = "newsletters"
-    add_to_admin_menu = True
-    menu_order = 250
+    menu_order = 100
     add_view_class = BroadcastCreateView
     edit_view_class = BroadcastEditView
-    list_display = ["subject", "status", "created_at", "sent_at", "clicks_column", "opens_column"]
+    index_view_class = BroadcastIndexView
+    list_display = ["subject", "status", "scheduled_column", "sent_at", "clicks_column", "opens_column"]
     list_filter = ["status"]
     search_fields = ["subject"]
 
@@ -67,7 +93,8 @@ class BroadcastViewSet(SnippetViewSet):
         queryset = super().get_queryset(request)
         if queryset is None:
             queryset = self.model._default_manager.all()
-        return queryset.annotate(
+        # A campaign's emails are listed on its own page.
+        return queryset.filter(campaign__isnull=True).annotate(
             click_total=Count("engagement", distinct=True,
                                filter=Q(engagement__kind=EngagementEvent.KIND_CLICK)),
             open_total=Count("engagement", distinct=True,
@@ -75,7 +102,56 @@ class BroadcastViewSet(SnippetViewSet):
         )
 
 
-register_snippet(BroadcastViewSet)
+class _CampaignPageMixin:
+    def get_success_url(self):
+        return reverse("prblm_mailer_campaign", args=[self.object.pk])
+
+
+class CampaignCreateView(_CampaignPageMixin, CreateView):
+    pass
+
+
+class CampaignEditView(_CampaignPageMixin, EditView):
+    def dispatch(self, request, *args, **kwargs):
+        campaign = Campaign.objects.filter(pk=kwargs.get("pk")).first()
+        if campaign is not None and campaign.status == Campaign.STATUS_RUNNING:
+            messages.info(request, "This campaign is running. Pause it to change its settings.")
+            return redirect("prblm_mailer_campaign", pk=campaign.pk)
+        if campaign is not None and campaign.status == Campaign.STATUS_FINISHED:
+            messages.info(request, "This campaign has finished, so it's read-only.")
+            return redirect("prblm_mailer_campaign", pk=campaign.pk)
+        return super().dispatch(request, *args, **kwargs)
+
+
+class CampaignIndexView(_NoticesMixin, IndexView):
+    def get_edit_url(self, instance):
+        # A campaign's own page is where it is worked on; its settings are one click on.
+        return reverse("prblm_mailer_campaign", args=[instance.pk])
+
+
+class CampaignViewSet(SnippetViewSet):
+    model = Campaign
+    icon = "calendar-alt"
+    menu_label = "Campaigns"
+    menu_name = "newsletter-campaigns"
+    menu_order = 200
+    copy_view_enabled = False
+    add_view_class = CampaignCreateView
+    edit_view_class = CampaignEditView
+    index_view_class = CampaignIndexView
+    list_display = ["name", "status", "kind", "sent_count", "email_count"]
+    list_filter = ["status"]
+    search_fields = ["name"]
+
+
+class EmailTemplateViewSet(SnippetViewSet):
+    model = EmailTemplate
+    icon = "doc-full"
+    menu_label = "Email templates"
+    menu_name = "email-templates"
+    menu_order = 300
+    list_display = ["name", "updated_at"]
+    search_fields = ["name"]
 
 
 class _NoEditUrl:
@@ -149,8 +225,7 @@ class SubscriberViewSet(SnippetViewSet):
     icon = "group"
     menu_label = "Subscribers"
     menu_name = "subscribers"
-    add_to_admin_menu = True
-    menu_order = 260
+    menu_order = 400
     inspect_view_enabled = True
     copy_view_enabled = False
     add_view_class = SubscriberCreateView
@@ -179,7 +254,18 @@ class SubscriberViewSet(SnippetViewSet):
         return kwargs
 
 
-register_snippet(SubscriberViewSet)
+
+class MailerViewSetGroup(SnippetViewSetGroup):
+    """One menu entry for the whole package, opening a side menu like Wagtail's Reports."""
+
+    items = (BroadcastViewSet, CampaignViewSet, EmailTemplateViewSet, SubscriberViewSet)
+    menu_label = "Prblm Mailer"
+    menu_name = "prblm-mailer"
+    menu_icon = "mail"
+    menu_order = 250
+
+
+register_snippet(MailerViewSetGroup)
 
 
 @hooks.register("register_admin_urls")
@@ -188,9 +274,35 @@ def register_send_url():
         path("newsletters/<int:pk>/send/", admin_views.send_newsletter, name="prblm_mailer_send"),
         path("newsletters/<int:pk>/send/confirm/", admin_views.confirm_send, name="prblm_mailer_confirm"),
         path("newsletters/<int:pk>/duplicate/", admin_views.duplicate_newsletter, name="prblm_mailer_duplicate"),
+        path("newsletters/<int:pk>/save-as-template/", campaign_views.save_as_template, name="prblm_mailer_save_template"),
+        path("newsletters/from-template/", campaign_views.use_template, name="prblm_mailer_use_template"),
+        path("newsletters/alerts/", campaign_views.alert_list, name="prblm_mailer_alerts"),
+        path("newsletters/versions/<int:pk>/", campaign_views.sent_version, name="prblm_mailer_version"),
+        path("campaigns/<int:pk>/", campaign_views.campaign_page, name="prblm_mailer_campaign"),
+        path("campaigns/<int:pk>/resume/", campaign_views.resume_page, name="prblm_mailer_resume"),
         path("subscribers/export/", admin_views.export_subscribers, name="prblm_mailer_export_subscribers"),
         path("subscribers/import/", admin_views.import_subscribers, name="prblm_mailer_import_subscribers"),
     ]
+
+
+@hooks.register("before_delete_snippet")
+def keep_what_is_in_use(request, instances):
+    """Refuse to delete something that is running, scheduled or part of a record. Wagtail
+    calls this for one item and for a bulk delete alike, before showing or doing anything."""
+    ours = [i for i in instances if isinstance(i, (Broadcast, Campaign))]
+    reasons = [reason for reason in (i.delete_block for i in ours) if reason]
+    if not reasons:
+        return None
+    for reason in reasons:
+        messages.error(request, f"{reason} Nothing was deleted.")
+    item = ours[0]
+    if len(instances) > 1:
+        return redirect(item.snippet_viewset.get_url_name("list"))
+    if isinstance(item, Campaign):
+        return redirect("prblm_mailer_campaign", pk=item.pk)
+    if item.campaign_id:
+        return redirect("prblm_mailer_campaign", pk=item.campaign_id)
+    return redirect("prblm_mailer_send", pk=item.pk)
 
 
 class SaveAndSendMenuItem(ActionMenuItem):
@@ -202,7 +314,9 @@ class SaveAndSendMenuItem(ActionMenuItem):
     order = 90
 
     def is_shown(self, context):
-        return True
+        # A campaign sends its own emails; there is no Send page step for them.
+        instance = context.get("instance")
+        return not (instance is not None and getattr(instance, "campaign_id", None))
 
 
 @hooks.register("register_snippet_action_menu_item")

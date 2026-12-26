@@ -7,6 +7,9 @@ page's "this will go to N subscribers" count, and the send itself — calls
 It is also the seam for future ways of picking an audience (e.g. "everyone who
 didn't click last time"): they become another branch here rather than a rewrite of
 the send pipeline.
+
+`Campaign` carries the same two fields (`send_to_tags`, `include_ungrouped`), so both
+functions take either one.
 """
 from django.db.models import Q
 
@@ -31,6 +34,8 @@ def resolve(broadcast):
     from .models import SubscriberTag
 
     base = confirmed_subscriptions()
+    if broadcast.audience_lost:
+        return base.none()      # its only group was deleted; that must never mean "everyone"
 
     tags = list(broadcast.send_to_tags.all()) if broadcast.pk else []
     ungrouped = broadcast.include_ungrouped
@@ -62,6 +67,8 @@ def describe(broadcast):
     """A short plain-English label for who this goes to, for the send page."""
     from .models import SubscriberTag
 
+    if broadcast.audience_lost:
+        return "nobody (its group was deleted)"
     tags = list(broadcast.send_to_tags.all()) if broadcast.pk else []
     if not tags and not broadcast.include_ungrouped:
         return "everyone"

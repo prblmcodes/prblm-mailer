@@ -1,6 +1,6 @@
 # Writing and sending newsletters
 
-Newsletters live under **Newsletters** in the Wagtail admin menu. Each one is a subject line
+Newsletters live under **Prblm Mailer → Newsletters** in the Wagtail admin menu. Each one is a subject line
 plus a body built from email blocks. A newsletter is not a page — it has no URL on your site.
 
 - [The workflow](#the-workflow)
@@ -19,7 +19,8 @@ plus a body built from email blocks. A newsletter is not a page — it has no UR
    - **Send a test** — to one address you type; needs no subscribers;
    - **Who gets it** — everyone, or chosen groups.
 3. **Proceed to send →** opens a confirmation page showing exactly how many subscribers it will
-   go to. **Send now** sends it.
+   go to. **Send now** sends it; **Schedule** sends it at a time you pick
+   ([needs a cron job](campaigns.md#set-up-the-scheduler)).
 
 Where a test or a send actually goes depends on the `DELIVERY` setting — the terminal, a local
 inbox, or real email. See [Delivery modes](delivery-and-mailgun.md). The admin message after a

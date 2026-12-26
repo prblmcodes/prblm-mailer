@@ -1,0 +1,28 @@
+{% extends "wagtailadmin/base.html" %}
+{% block titletag %}New from template{% endblock %}
+{% block content %}
+  {% include "wagtailadmin/shared/header.html" with title="New newsletter from a template" icon="copy" %}
+  <div class="nice-padding" style="max-width:700px;">
+    {% if templates %}
+      <p class="help">The new draft is a copy, so the template stays as it is.</p>
+      <table class="listing" style="width:100%;">
+        <tbody>
+          {% for template in templates %}
+            <tr>
+              <td><strong>{{ template.name }}</strong></td>
+              <td style="text-align:right;">
+                <form method="post">{% csrf_token %}
+                  <button type="submit" name="template" value="{{ template.pk }}" class="button button-small">Use this</button>
+                </form>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <p>There are no templates yet. Create one under <strong>Email templates</strong>, or open a
+        newsletter's Send page and choose <strong>Save as a template</strong>.</p>
+      <a class="button" href="{% url 'wagtailsnippets_prblm_mailer_emailtemplate:add' %}">Create a template</a>
+    {% endif %}
+  </div>
+{% endblock %}

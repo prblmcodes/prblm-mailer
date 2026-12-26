@@ -21,20 +21,20 @@ Requirements: Wagtail 6, 7 or 8 · Django 5.0–6.1 · Python 3.12+.
 From your site's project root, with its virtualenv active:
 
 ```bash
-pip install "prblm-mailer @ git+https://github.com/prblmcodes/prblm-mailer.git@v0.6.1b1"
+pip install "prblm-mailer @ git+https://github.com/prblmcodes/prblm-mailer.git@v0.7.0b1"
 ```
 
 Or add the same line to your `requirements.txt`:
 
 ```
-prblm-mailer @ git+https://github.com/prblmcodes/prblm-mailer.git@v0.6.1b1
+prblm-mailer @ git+https://github.com/prblmcodes/prblm-mailer.git@v0.7.0b1
 ```
 
 Each [release](https://github.com/prblmcodes/prblm-mailer/releases) also has a wheel attached,
 which installs without git:
 
 ```bash
-pip install https://github.com/prblmcodes/prblm-mailer/releases/download/v0.6.1b1/prblm_mailer-0.6.1b1-py3-none-any.whl
+pip install https://github.com/prblmcodes/prblm-mailer/releases/download/v0.7.0b1/prblm_mailer-0.7.0b1-py3-none-any.whl
 ```
 
 **Pin a tag, not `main`.** Tags never change, so every rebuild installs identical code;
@@ -157,7 +157,8 @@ silently — see [startup checks](configuration.md#startup-checks).
 
 ## 5. First run
 
-Log into `/admin/`. You'll see **Newsletters** and **Subscribers** in the menu.
+Log into `/admin/`. You'll see **Prblm Mailer** in the menu; it opens **Newsletters**,
+**Campaigns**, **Email templates** and **Subscribers**.
 
 1. **Newsletters → Add.** Enter a subject, add a **Content** block and a **Footer** block (tick
    *show unsubscribe*), and press **Save & send**.
@@ -223,6 +224,7 @@ If step 3 or 4 gives a 404, see URL order in [§3](#3-urls). If the link points 
 
 - Collect subscribers from your site's forms → [Signup forms and groups](signup-forms.md)
 - Learn the blocks and the send flow → [Writing and sending newsletters](writing-newsletters.md)
+- Send later and run campaigns → [set up the scheduler](campaigns.md#set-up-the-scheduler)
 - Bring an existing list across → [Managing subscribers](subscribers.md#importing-a-csv)
 - Go live → [Delivery modes and Mailgun](delivery-and-mailgun.md#going-live-with-mailgun)
 - Restyle what subscribers see → [Confirmation email and public pages](emails-and-pages.md)
@@ -235,7 +237,7 @@ Run `python manage.py check` first — it names most of these outright.
 
 | Symptom | Cause and fix |
 |---|---|
-| No **Newsletters** / **Subscribers** in the admin menu | `prblm_mailer` isn't in `INSTALLED_APPS`, or `migrate` hasn't run. |
+| No **Prblm Mailer** in the admin menu | `prblm_mailer` isn't in `INSTALLED_APPS`, or `migrate` hasn't run. |
 | Confirmation link 404s, or the page after it does | The URL bundle is below Wagtail's catch-all ([§3](#3-urls)). Check reports `W004`. |
 | Confirmation link points at `example.com` | The Django Site record still has its placeholder domain. Set `WAGTAILADMIN_BASE_URL`; the next signup corrects it (`W002`). |
 | Confirmation link is `https://localhost…` and won't open | Set `NEWSLETTER_USE_HTTPS = False` in development (`W003`). |

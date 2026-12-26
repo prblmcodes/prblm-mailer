@@ -1,0 +1,129 @@
+{% extends "wagtailadmin/base.html" %}
+{% load prblm_mailer_tags %}
+{% block titletag %}Campaign: {{ campaign.name }}{% endblock %}
+{% block content %}
+  {% include "wagtailadmin/shared/header.html" with title="Campaign" subtitle=campaign.name icon="calendar-alt" %}
+  <div class="nice-padding">
+    {% if stalled %}{% include "prblm_mailer/_stalled.html" %}{% endif %}
+    {% for alert in alerts %}
+      <div class="help-block help-warning">
+        <p>{{ alert.message|linebreaksbr }}</p>
+        <form method="post" action="{% url 'prblm_mailer_alerts' %}">{% csrf_token %}
+          <button type="submit" name="alert" value="{{ alert.pk }}" class="button button-small button-secondary">Dismiss</button></form>
+      </div>
+    {% endfor %}
+
+    <dl style="display:grid; grid-template-columns:max-content 1fr; gap:.4rem 1.5rem; margin:0 0 1.5rem;">
+      <dt><strong>Status</strong></dt><dd style="margin:0;">{{ campaign.get_status_display }}</dd>
+      <dt><strong>Goes to</strong></dt><dd style="margin:0;">{{ audience_label }} ({{ audience_count }} confirmed right now)</dd>
+      <dt><strong>Timing</strong></dt><dd style="margin:0;">{% if custom_dates %}Custom dates{% else %}Every {{ campaign.interval_days }} day{{ campaign.interval_days|pluralize }}{% endif %}, at {{ campaign.send_time|time:"H:i" }} ({{ time_zone }})</dd>
+      <dt><strong>Late joiners</strong></dt><dd style="margin:0;">{{ campaign.get_late_joiners_display }}{% if campaign.late_joiners == "catch_up" %} ({{ campaign.catch_up_days }} day{{ campaign.catch_up_days|pluralize }} apart){% endif %}{% if campaign.keep_open %}. Open for new people after the end.{% endif %}</dd>
+      <dt><strong>Progress</strong></dt><dd style="margin:0;">{{ sent_total }} of {{ emails|length }} sent{% if next_email %}{% if running %}. Next: {{ next_email.subject }}, {{ next_email.planned|site_time }}{% endif %}{% endif %}</dd>
+      {% if ends and campaign.status != "finished" %}<dt><strong>Expected end</strong></dt><dd style="margin:0;">{{ ends|site_time }}{% if campaign.late_joiners != "remaining" %} (people who joined late finish after this){% endif %}</dd>{% endif %}
+    </dl>
+
+    <div style="display:flex; gap:.5rem; flex-wrap:wrap; margin-bottom:1.5rem;">
+      {% if campaign.status == "draft" %}
+        <form method="post">{% csrf_token %}<button type="submit" name="action" value="start" class="button"{% if problems %} disabled{% endif %}>Start campaign</button></form>
+      {% elif running %}
+        <form method="post">{% csrf_token %}<button type="submit" name="action" value="pause" class="button">Pause to edit</button></form>
+      {% elif campaign.status == "paused" %}
+        <a class="button" href="{% url 'prblm_mailer_resume' campaign.pk %}">Resume&hellip;</a>
+      {% endif %}
+      {% if editable %}<a class="button button-secondary" href="{% url 'wagtailsnippets_prblm_mailer_campaign:edit' campaign.pk %}">Settings</a>{% endif %}
+      {% if running or campaign.status == "paused" %}
+        <form method="post" onsubmit="return confirm('Finish this campaign for good? No more emails will go out, and it can\'t be started again.');">{% csrf_token %}<button type="submit" name="action" value="finish" class="button button-secondary no">Finish for good</button></form>
+      {% endif %}
+    </div>
+
+    {% if problems %}
+      <div class="help-block help-info"><p>Before it can {% if campaign.status == "draft" %}start{% else %}resume{% endif %}:</p>
+        <ul>{% for problem in problems %}<li>{{ problem }}</li>{% endfor %}</ul></div>
+    {% endif %}
+
+    <h2>Emails</h2>
+    {% if emails %}
+      {# The date boxes point here with form=, as each row also holds small forms of its own. #}
+      {% if editable %}<form method="post" id="dates">{% csrf_token %}<input type="hidden" name="action" value="dates"></form>{% endif %}
+      <table class="listing" style="width:100%;">
+        <thead><tr><th>#</th><th>Email</th><th>When</th><th>Status</th><th>Sent</th><th>Opened</th><th>Clicked</th><th></th></tr></thead>
+        <tbody>
+          {% for email in emails %}
+            <tr>
+              <td>{{ email.number }}</td>
+              <td>
+                {% if editable %}<a href="{% url 'wagtailsnippets_prblm_mailer_broadcast:edit' email.pk %}"><strong>{{ email.subject }}</strong></a>{% else %}<strong>{{ email.subject }}</strong>{% endif %}<br>
+                <a href="{% url 'prblm_mailer_send' email.pk %}">Preview and test</a>
+                {% if email.version_list|length > 1 %}<br><span class="help">Edited after sending. Versions:
+                  {% for version in email.version_list %}<a href="{% url 'prblm_mailer_version' version.pk %}" target="_blank" rel="noopener">{{ version.first_sent_at|site_time }}</a>{% if not forloop.last %}, {% endif %}{% endfor %}</span>{% endif %}
+                {% if email.unknown and editable %}
+                  <div class="help">We never heard whether {{ email.unknown }} {{ email.unknown|pluralize:"copy,copies" }} went out, so {{ email.unknown|pluralize:"it isn't,they aren't" }} sent again.
+                    <form method="post">{% csrf_token %}<input type="hidden" name="email" value="{{ email.pk }}">
+                      <button type="submit" name="action" value="retry" class="button button-small button-secondary">Send to them again (may arrive twice)</button></form></div>
+                {% endif %}
+              </td>
+              <td>
+                {% if editable and not email.locked %}
+                  {% if custom_dates %}<input form="dates" type="date" name="date_{{ email.pk }}" value="{{ email.send_date|date:'Y-m-d' }}" aria-label="Date of email {{ email.number }}">{% else %}{{ email.planned|site_time|default:"No start date" }}<br>{% endif %}
+                  <input form="dates" type="time" name="time_{{ email.pk }}" value="{{ email.send_time|time:'H:i' }}" aria-label="Own time of email {{ email.number }} (blank: {{ campaign.send_time|time:'H:i' }})" title="Blank = {{ campaign.send_time|time:'H:i' }}">
+                {% else %}{% firstof email.main_sent_at|site_time email.planned|site_time %}{% endif %}
+              </td>
+              <td>{% if email.main_sent_at %}Sent{% elif running and email.is_next %}Next{% elif running %}Upcoming{% elif email.emails_sent %}Partly sent{% elif email.ready %}Ready{% else %}Not ready{% endif %}</td>
+              <td>{{ email.emails_sent }}{% if email.emails_failed %} ({{ email.emails_failed }} failed){% endif %}</td>
+              <td>{{ email.opens_column }}</td>
+              <td>{{ email.clicks_column }}</td>
+              <td>
+                {% if editable and not email.locked %}
+                  <form method="post" style="display:flex; gap:.25rem; flex-wrap:wrap;">{% csrf_token %}
+                    <input type="hidden" name="email" value="{{ email.pk }}">
+                    {% if email.ready %}<button type="submit" name="action" value="unready" class="button button-small button-secondary">Not ready</button>
+                    {% else %}<button type="submit" name="action" value="ready" class="button button-small">Mark ready</button>{% endif %}
+                    {% if not custom_dates %}
+                      <button type="submit" name="action" value="up" class="button button-small button-secondary" aria-label="Move email {{ email.number }} up">&uarr;</button>
+                      <button type="submit" name="action" value="down" class="button button-small button-secondary" aria-label="Move email {{ email.number }} down">&darr;</button>
+                    {% endif %}
+                    <button type="submit" name="action" value="remove" class="button button-small button-secondary">Remove</button>
+                  </form>
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% if editable %}<p style="margin-top:.75rem;"><button type="submit" form="dates" class="button button-secondary">Save dates and times</button>
+        <span class="help">Leave a time blank to use the campaign's.</span></p>{% endif %}
+    {% else %}
+      <p>No emails yet.</p>
+    {% endif %}
+    {% if skipped %}<p class="help">Skipped: {% for email in skipped %}{{ email.subject }}{% if not forloop.last %}, {% endif %}{% endfor %}</p>{% endif %}
+
+    {% if editable %}
+      <h3 style="margin-top:1.5rem;">Add emails</h3>
+      <form method="post" style="display:flex; gap:.75rem; align-items:flex-end; flex-wrap:wrap;">
+        {% csrf_token %}<input type="hidden" name="action" value="add">
+        <div><label for="count">How many</label><br><input type="number" name="count" id="count" min="1" max="52" value="1" style="width:6rem;"></div>
+        <div><label for="template">Start from</label><br>
+          <select name="template" id="template"><option value="">Blank</option>{% for template in templates %}<option value="{{ template.pk }}">{{ template.name }}</option>{% endfor %}</select></div>
+        <button type="submit" class="button button-secondary">Add</button>
+      </form>
+    {% endif %}
+
+    {% if members.paginator.count %}
+      <h2 style="margin-top:2.5rem;">People ({{ members.paginator.count }})</h2>
+      <table class="listing" style="width:100%;">
+        <thead><tr><th>Subscriber</th><th>Joined</th><th>Progress</th><th>Following</th><th>Next email</th></tr></thead>
+        <tbody>
+          {% for member in members %}
+            <tr><td>{{ member.subscription.email }}</td><td>{{ member.joined_at|site_time }}</td>
+              <td>{{ member.got }} of {{ emails|length }}</td><td>{{ member.state }}</td><td>{{ member.due|site_time }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% if members.paginator.num_pages > 1 %}
+        <p>{% if members.has_previous %}<a href="?p={{ members.previous_page_number }}">&larr; Newer</a>{% endif %}
+          Page {{ members.number }} of {{ members.paginator.num_pages }}
+          {% if members.has_next %}<a href="?p={{ members.next_page_number }}">Older &rarr;</a>{% endif %}</p>
+      {% endif %}
+    {% endif %}
+  </div>
+{% endblock %}

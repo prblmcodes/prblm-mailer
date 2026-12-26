@@ -31,6 +31,9 @@ DEFAULTS = {
     # Where DELIVERY="local" sends. Defaults to mailcrab/mailpit's standard SMTP port.
     "LOCAL_SMTP_HOST": "localhost",
     "LOCAL_SMTP_PORT": 1025,
+    # Who hears about held, failed or due-soon emails when a campaign names nobody.
+    # One address or a list. Blank = the alerts only appear in the admin.
+    "ALERT_EMAIL": "",
 }
 
 # Note: the Mailgun region + keys live in the host's standard ANYMAIL dict (set

@@ -28,6 +28,8 @@ service, and without changing your project's code beyond a settings block and on
   line or one mixin. A contact form can offer the newsletter behind an opt-in checkbox.
 - **Groups.** Tag subscribers from a signup answer (*Instrument: Guitar*) and send a newsletter
   to just those groups.
+- **Scheduling, templates and campaigns.** Send a newsletter at a set time, or run a series:
+  every few days or on dates you pick, with a choice of what late joiners receive.
 - **Open and click tracking** per newsletter, from Mailgun's own tracking.
 - **Safe local development.** One setting switches between *log only*, *print to terminal*,
   *a local inbox* (mailcrab/mailpit), and *real Mailgun* — for newsletters, test sends and
@@ -46,7 +48,7 @@ Five minutes, nothing sent for real.
 **1. Install** — pin a release tag ([releases](https://github.com/prblmcodes/prblm-mailer/releases)):
 
 ```bash
-pip install "prblm-mailer @ git+https://github.com/prblmcodes/prblm-mailer.git@v0.6.1b1"
+pip install "prblm-mailer @ git+https://github.com/prblmcodes/prblm-mailer.git@v0.7.0b1"
 ```
 
 **2. Settings**
@@ -102,6 +104,7 @@ inbox and the signup flow.
 |---|---|
 | [Installation](docs/installation.md) | Full setup, why each setting exists, local inbox, first-run walkthrough, troubleshooting |
 | [Writing and sending newsletters](docs/writing-newsletters.md) | The admin, every block, images, previews, test sends, choosing who gets it |
+| [Scheduling, templates and campaigns](docs/campaigns.md) | Send later, reusable designs, email series, late joiners, the cron job |
 | [Delivery modes and Mailgun](docs/delivery-and-mailgun.md) | `dry_run` / `console` / `local` / `mailgun`, Django 6.1 `MAILERS`, going live |
 | [Signup forms and groups](docs/signup-forms.md) | Plain Django forms, Wagtail form pages, opt-in checkboxes, grouping |
 | [Managing subscribers](docs/subscribers.md) | The list, the Subscribers admin, CSV import/export, bounces |
@@ -130,8 +133,9 @@ import/export, and the styled emails and pages. It never imports your project's 
 
 - **Mailgun only** for real sending.
 - **One mailing list per site** (`NEWSLETTER_SLUG`); use groups to target parts of it.
-- **Sending is synchronous** — one Mailgun call per 1,000 recipients, inside the request. Fine
-  into the low thousands of subscribers; there is no background queue yet.
+- **Sending is synchronous** — one Mailgun call per 1,000 recipients, inside the request (or the
+  cron run, for scheduled emails). Fine into the low thousands of subscribers; there is no
+  background queue yet.
 
 ## License
 

@@ -48,6 +48,14 @@ def check_prblm_mailer_settings(app_configs, **kwargs):
             id="prblm_mailer.W003",
         ))
 
+    if not settings.USE_TZ:
+        issues.append(Warning(
+            "prblm-mailer: USE_TZ is off, so campaigns and scheduled newsletters are unavailable.",
+            hint="Sending at a set time needs time-zone support. Set USE_TZ = True "
+                 "(Django's default). Everything else works without it.",
+            id="prblm_mailer.W005",
+        ))
+
     # The bundle must be mounted *above* Wagtail's catch-all. Below it, Wagtail's
     # page-serve pattern swallows every newsletter URL made only of word segments —
     # so the activation link (which contains an email address, and so doesn't match)

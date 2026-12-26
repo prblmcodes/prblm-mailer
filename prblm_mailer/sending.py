@@ -17,15 +17,17 @@ from django.core.exceptions import ImproperlyConfigured
 from django.core.mail import EmailMultiAlternatives, get_connection
 from django.core.mail.backends.console import EmailBackend as ConsoleBackend
 from django.core.mail.backends.smtp import EmailBackend as SMTPBackend
+from django.db import transaction
 from django.template.loader import render_to_string
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.html import strip_tags
 
 from anymail.message import AnymailMessage
 
-from . import audience
+from . import alerts, audience
 from .conf import DELIVERY_MODES, get_setting
-from .models import Broadcast
+from .models import Broadcast, Delivery, SchedulerState
 from .tokens import oneclick_token
 
 logger = logging.getLogger(__name__)
@@ -181,10 +183,10 @@ def _send_local(broadcast, html, subscriptions, connection):
 
     No Mailgun batch/merge — each recipient gets their own message with the merge
     placeholders already filled in, so a local inbox shows a real, finished email.
-    Returns (sent, failed); a single bad recipient is logged and skipped, not fatal.
+    Returns the addresses that failed; a bad recipient is logged and skipped, not fatal.
     """
     reply_to = get_setting("REPLY_TO")
-    sent = failed = 0
+    failed = set()
     for subscription in subscriptions:
         context = subscription_context(subscription)
         personal_html = _personalize(html, context)
@@ -203,27 +205,115 @@ def _send_local(broadcast, html, subscriptions, connection):
             message.reply_to = [reply_to]
         try:
             _deliver(message, connection)
-            sent += 1
         except Exception:  # noqa: BLE001 — one bad address must not stop the run
-            failed += 1
+            failed.add(subscription.email)
             logger.exception("Local delivery to %s failed", subscription.email)
-    return sent, failed
+    return failed
 
 
-def _send_mailgun(broadcast, html, subscriptions):
-    """Send via Anymail's Mailgun batch API. Returns (sent, failed)."""
-    sent = failed = 0
-    connection = _default_connection()
-    for i in range(0, len(subscriptions), BATCH_SIZE):
-        batch = subscriptions[i : i + BATCH_SIZE]
-        message = _build_message(
-            subject=broadcast.subject, html=html, subscriptions=batch, broadcast=broadcast,
-        )
-        _deliver(message, connection)
-        recipients = message.anymail_status.recipients
-        sent += len(recipients)
-        failed += sum(1 for r in recipients.values() if r.status in ("failed", "rejected"))
-    return sent, failed
+def _send_mailgun(broadcast, html, subscriptions, connection):
+    """Send one batch through Anymail's Mailgun API. Returns the refused addresses."""
+    message = _build_message(
+        subject=broadcast.subject, html=html, subscriptions=subscriptions, broadcast=broadcast,
+    )
+    _deliver(message, connection)
+    recipients = message.anymail_status.recipients
+    return {email for email, r in recipients.items() if r.status in ("failed", "rejected")}
+
+
+def _surely_not_sent(exc):
+    """True only when this error proves the batch never left.
+
+    Anything else — a timeout, a dropped connection, a 5xx — may have been accepted
+    before it went wrong, and guessing "not sent" would mail people twice.
+    """
+    from anymail.exceptions import (
+        AnymailConfigurationError, AnymailInvalidAddress, AnymailRecipientsRefused,
+        AnymailSerializationError, AnymailUnsupportedFeature,
+    )
+    from requests.exceptions import ConnectTimeout
+
+    if isinstance(exc, (ImproperlyConfigured, AnymailConfigurationError,
+                        AnymailInvalidAddress, AnymailRecipientsRefused,
+                        AnymailSerializationError, AnymailUnsupportedFeature)):
+        return True
+    if isinstance(exc.__cause__, ConnectTimeout):
+        return True
+    status = getattr(exc, "status_code", None)
+    return isinstance(status, int) and 400 <= status < 500 and status != 408
+
+
+def deliver(broadcast, html, subscriptions):
+    """Send `broadcast` to those of `subscriptions` who haven't had it yet.
+
+    Each batch is claimed as `Delivery` rows before the mail call and settled after it.
+    The unique (broadcast, subscription) pair is what makes a retry, a crash or two
+    overlapping runs safe. Raises on failure, leaving the claims marked `unknown`
+    unless the error proves nothing was sent.
+    """
+    mode = _delivery()
+    if mode == "dry_run":
+        connection = None
+    else:       # opened first: an unreachable inbox must fail before anyone is claimed
+        connection = _local_connection(mode) if mode != "mailgun" else _default_connection()
+
+    had = set(broadcast.deliveries.values_list("subscription_id", flat=True))
+    todo = [s for s in subscriptions if s.pk not in had]
+
+    for i in range(0, len(todo), BATCH_SIZE):
+        batch = todo[i : i + BATCH_SIZE]
+        with transaction.atomic():
+            Delivery.objects.bulk_create(
+                [Delivery(broadcast=broadcast, subscription=s) for s in batch])
+            # Shows the send is alive, so nothing mistakes it for a crashed one.
+            Broadcast.objects.filter(pk=broadcast.pk).update(updated_at=timezone.now())
+            # Likewise for the scheduler's lock, or a send longer than its limit would let
+            # a second run start on the same people.
+            SchedulerState.objects.filter(locked_at__isnull=False).update(locked_at=timezone.now())
+        claims = Delivery.objects.filter(
+            broadcast=broadcast, status=Delivery.STATUS_SENDING,
+            subscription_id__in=[s.pk for s in batch])
+        try:
+            if mode == "dry_run":
+                logger.info("DRY_RUN: would send broadcast %s to %d recipient(s): %s",
+                            broadcast.pk, len(batch), [s.email for s in batch])
+                refused = set()
+            elif mode == "mailgun":
+                refused = _send_mailgun(broadcast, html, batch, connection)
+            else:
+                refused = _send_local(broadcast, html, batch, connection)
+        except Exception as exc:
+            if _surely_not_sent(exc):
+                claims.delete()
+            else:
+                claims.update(status=Delivery.STATUS_UNKNOWN)
+            raise
+        if refused:
+            claims.filter(subscription_id__in=[s.pk for s in batch if s.email in refused]
+                          ).update(status=Delivery.STATUS_FAILED)
+        claims.update(status=Delivery.STATUS_SENT)
+
+
+def delivery_counts(broadcast):
+    """(sent, failed) so far, across every attempt."""
+    sent = broadcast.deliveries.filter(status=Delivery.STATUS_SENT).count()
+    return sent, broadcast.deliveries.count() - sent
+
+
+def forget_unknown(broadcast):
+    """Make people whose copy may not have gone out eligible again. A person decides
+    this, never the scheduler: some of them may get the email twice."""
+    from .models import CampaignMember
+
+    unknown = broadcast.deliveries.filter(status=Delivery.STATUS_UNKNOWN)
+    people = list(unknown.values_list("subscription_id", flat=True))
+    if broadcast.campaign_id:
+        CampaignMember.objects.filter(
+            campaign=broadcast.campaign_id, subscription__in=people,
+            done_position=broadcast.position,
+        ).update(done_position=max(broadcast.position - 1, 0))
+    unknown.delete()
+    return len(people)
 
 
 def _build_message(*, subject, html, subscriptions, broadcast=None):
@@ -378,35 +468,22 @@ def send_optin(subscription, action="subscribe"):
     _deliver(message, connection)
 
 
-def send_broadcast(broadcast_id):
-    """Send a broadcast to every confirmed subscriber."""
+def send_broadcast(broadcast_id, from_statuses=Broadcast.SENDABLE):
+    """Send a newsletter to its audience. Campaign emails go through campaigns.py."""
+    # One UPDATE decides who sends: a second click or an overlapping cron run matches
+    # no row and stops here.
+    claimed = Broadcast.objects.filter(
+        pk=broadcast_id, campaign__isnull=True, status__in=from_statuses,
+    ).update(status=Broadcast.STATUS_SENDING, updated_at=timezone.now())
     broadcast = Broadcast.objects.get(pk=broadcast_id)
-
-    if broadcast.status in (Broadcast.STATUS_SENDING, Broadcast.STATUS_SENT):
-        logger.warning("Broadcast %s is already %s — refusing to send twice",
+    if not claimed:
+        logger.warning("Broadcast %s is %s — refusing to send it",
                        broadcast_id, broadcast.status)
-        return
-
-    broadcast.status = Broadcast.STATUS_SENDING
-    broadcast.save(update_fields=["status", "updated_at"])
-
-    html = render_email_html(broadcast)
-    subscriptions = list(audience.resolve(broadcast))
-    mode = _delivery()
-    sent = failed = 0
+        return False
 
     try:
-        if mode == "dry_run":
-            for i in range(0, len(subscriptions), BATCH_SIZE):
-                batch = subscriptions[i : i + BATCH_SIZE]
-                logger.info("DRY_RUN: would send broadcast %s to %d recipient(s): %s",
-                            broadcast_id, len(batch), [s.email for s in batch])
-                sent += len(batch)
-        elif mode in ("console", "local"):
-            sent, failed = _send_local(
-                broadcast, html, subscriptions, _local_connection(mode))
-        else:
-            sent, failed = _send_mailgun(broadcast, html, subscriptions)
+        html = render_email_html(broadcast)
+        deliver(broadcast, html, list(audience.resolve(broadcast)))
     except Exception as exc:  # noqa: BLE001 — record the reason rather than swallow it
         broadcast.status = Broadcast.STATUS_FAILED
         broadcast.error = str(exc)
@@ -414,6 +491,20 @@ def send_broadcast(broadcast_id):
         logger.exception("Broadcast %s failed", broadcast_id)
         raise
 
-    broadcast.mark_sent(html=html, sent=sent - failed, failed=failed)
+    sent, failed = delivery_counts(broadcast)
+    broadcast.mark_sent(html=html, sent=sent, failed=failed)
+    alerts.settle(broadcast)
     logger.info("Broadcast %s sent to %s recipient(s) (%s failed) [%s]",
-                broadcast_id, sent - failed, failed, mode)
+                broadcast_id, sent, failed, _delivery())
+    return True
+
+
+def send_alert_email(recipients, subject, text):
+    """A plain note to the site's own admins, routed by DELIVERY like everything else."""
+    mode = _delivery()
+    if mode == "dry_run":
+        logger.info("DRY_RUN: would send alert to %s: %s", ", ".join(recipients), subject)
+        return
+    connection = _local_connection(mode) if mode != "mailgun" else None
+    _deliver(EmailMultiAlternatives(
+        subject, text, from_email=_from_email(), to=list(recipients)), connection)

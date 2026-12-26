@@ -5,7 +5,7 @@
 1. Change the tag in your requirements:
 
    ```
-   prblm-mailer @ git+https://github.com/prblmcodes/prblm-mailer.git@v0.6.1b1
+   prblm-mailer @ git+https://github.com/prblmcodes/prblm-mailer.git@v0.7.0b1
    ```
 
 2. Install, migrate and check:
@@ -24,6 +24,26 @@ You can see which version you're on with `pip show prblm-mailer`. The full list 
 in the [CHANGELOG](../CHANGELOG.md).
 
 ---
+
+## To 0.7.0b1 (from 0.6.x)
+
+Adds scheduling, templates and campaigns, and fixes subscribers' names being erased.
+
+1. **Run `migrate`.** There are two new migrations. Your own apps need nothing.
+2. **To use scheduling or campaigns, set up the scheduler**, once per site: on your own server
+   run `python manage.py setup_cron`; for Docker and managed platforms see
+   [set up the scheduler](campaigns.md#set-up-the-scheduler). Without it, everything else works
+   as before.
+3. Optionally set `PRBLM_MAILER["ALERT_EMAIL"]` to hear about failed or held sends.
+
+- **The admin menu changed.** Newsletters and Subscribers moved into one **Prblm Mailer** entry.
+  If your site hides or reorders menu items by name, the entry is now `prblm-mailer`.
+- **Names already erased don't come back.** Confirming or unsubscribing used to blank the
+  subscriber's name. If you have an earlier CSV export, importing it again fills in blank names
+  without changing anyone's status.
+- **If you override `newsletter/subscription_activate.html`** and list its fields by hand, add
+  `{{ form.name_field.as_hidden }}` inside the form.
+- **A failed newsletter sent again now skips people who already got it.**
 
 ## To 0.6.1b1 (from 0.6.0b1)
 

@@ -36,6 +36,18 @@ def get_item(mapping, key):
         return ""
 
 
+@register.filter
+def site_time(moment):
+    """A datetime in the *site's* time zone. Wagtail shows an admin their own zone, but
+    sends are planned in the site's, and the two on one page would only confuse."""
+    from django.utils import formats, timezone
+
+    if not moment:
+        return ""
+    local = timezone.localtime(moment, timezone.get_default_timezone())
+    return formats.date_format(local, "D j M Y, H:i")
+
+
 @register.simple_tag
 def email_image(image, spec):
     """A rendition of `image` at `spec` that every mail client can display.

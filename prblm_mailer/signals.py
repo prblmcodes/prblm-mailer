@@ -16,14 +16,16 @@ Wire it up (host site):
 """
 import logging
 
-from django.db.models.signals import pre_delete
+from django.db import transaction
+from django.db.models.signals import post_delete, pre_delete
 from django.dispatch import receiver
 from django.utils import timezone
 
 from anymail.signals import tracking
 from newsletter.models import Subscription
 
-from .models import EmailEvent, EngagementEvent
+from . import alerts
+from .models import Broadcast, Campaign, EmailEvent, EngagementEvent, SubscriberTag
 
 logger = logging.getLogger(__name__)
 
@@ -173,3 +175,59 @@ def scrub_engagement_ips_on_delete(sender, instance, **kwargs):
     scrubbed = EngagementEvent.objects.filter(subscription=instance).update(ip_address=None)
     if scrubbed:
         logger.info("Scrubbed the IP from %s engagement row(s) for a deleted subscriber", scrubbed)
+
+
+@receiver(pre_delete, sender=SubscriberTag)
+def note_who_uses_group(sender, instance, **kwargs):
+    """Remember what sends to this group; the links are gone by post_delete."""
+    instance._campaigns = list(instance.campaigns.exclude(status=Campaign.STATUS_FINISHED))
+    instance._letters = list(instance.broadcasts.filter(
+        campaign__isnull=True,
+        status__in=[*Broadcast.SENDABLE, Broadcast.STATUS_SCHEDULED]))
+
+
+@receiver(post_delete, sender=SubscriberTag)
+def stop_what_lost_its_group(sender, instance, **kwargs):
+    """Losing its last group must stop an email, not send it to everyone; and whoever
+    looks after it should hear about any group that goes."""
+    now = timezone.now()
+    for item in [*instance._campaigns, *instance._letters]:
+        lost = not item.include_ungrouped and not item.send_to_tags.exists()
+        if lost:
+            type(item).objects.filter(pk=item.pk).update(audience_lost=True)
+        if isinstance(item, Campaign):
+            _campaign_lost_group(item, instance, lost, now)
+        else:
+            _letter_lost_group(item, instance, lost, now)
+
+
+def _campaign_lost_group(campaign, tag, lost, now):
+    text = f"The group “{tag}” was deleted. The campaign “{campaign.name}” "
+    if not lost:
+        text += "was using it, and now goes only to the rest of its audience."
+    else:
+        stopped = Campaign.objects.filter(
+            pk=campaign.pk, status=Campaign.STATUS_RUNNING,
+        ).update(status=Campaign.STATUS_PAUSED, updated_at=now)
+        text += ("was going only to that group, so "
+                 + ("it was paused. " if stopped else "it has nobody to go to. ")
+                 + "Choose who gets it in its settings.")
+    # After the commit: a deletion that is rolled back must not have emailed anyone.
+    transaction.on_commit(lambda: alerts.raise_alert(
+        alerts.FAILED, f"group:{campaign.pk}:{tag}:{now.isoformat()}", text, campaign=campaign))
+
+
+def _letter_lost_group(letter, tag, lost, now):
+    if letter.status != Broadcast.STATUS_SCHEDULED:
+        return      # nothing is about to happen; the Send page asks for groups again
+    text = f"The group “{tag}” was deleted. "
+    if lost:
+        text += "This was going only to that group, so it was held. Choose the groups again."
+        if not Broadcast.objects.filter(pk=letter.pk, status=Broadcast.STATUS_SCHEDULED).update(
+                status=Broadcast.STATUS_HELD, error=text, updated_at=now):
+            return
+    else:
+        text += "This now goes only to the rest of its audience."
+    transaction.on_commit(lambda: alerts.raise_alert(
+        alerts.FAILED, f"group-letter:{letter.pk}:{tag}:{now.isoformat()}",
+        f"“{letter.subject}”: {text}", broadcast=letter))

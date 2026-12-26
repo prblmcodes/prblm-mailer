@@ -38,6 +38,8 @@
         <form enctype="multipart/form-data" method="post" action="." style="margin-top:24px;">
             {% csrf_token %}
             {{ form.user_activation_code.as_hidden }}
+            {# The form saves the name too: leave it out and confirming would erase it. #}
+            {{ form.name_field.as_hidden }}
             {% if form.user_activation_code.errors %}
                 <p class="errors">{{ form.user_activation_code.errors|join:" " }}</p>
             {% endif %}

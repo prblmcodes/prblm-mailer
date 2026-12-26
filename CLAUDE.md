@@ -40,8 +40,9 @@ Origin: it was the origin app's internal `mailer/` app, **copied + cleaned** int
   (django-newsletter is per-site → `SITE_ID`).
 - **django-anymail** for Mailgun (sending + webhooks), not raw Mailgun. EU vs US API URL
   matters and is the host's to set.
-- **Synchronous sending** (one Mailgun batch call per 1000 recipients, in-request). Fine into
-  the low thousands; async is deferred.
+- **Synchronous sending** (one Mailgun batch call per 1000 recipients, in-request or in the cron
+  run). Fine into the low thousands; async is deferred. Scheduling is **cron + a command**, not a
+  worker (settled 2026-12-26).
 - **Grouping is optional and choice-fields-only** (dropdown/radio/checkboxes/multiselect) — a
   free-text grouping field would mint a new group per submission.
 - **Four delivery modes, one switch** (`PRBLM_MAILER["DELIVERY"]`): `dry_run`, `console`,
@@ -82,13 +83,19 @@ Origin: it was the origin app's internal `mailer/` app, **copied + cleaned** int
   field behave exactly as before. **Adds a field to an abstract base → hosts must
   `makemigrations` on upgrade.**
 - `audience.py` — `resolve(broadcast)` (confirmed subs, narrowed by chosen groups) + `describe`.
+- `campaigns.py` — campaign rules: `plan` (dates), `start`/`pause`/`resume`, `enrol` (members vs
+  audience), `due_at`, `run` (one campaign's pass). `campaign_views.py` is the admin over it.
+- `scheduler.py` — `run()` behind `manage.py send_scheduled`: lock, crash recovery, due singles,
+  campaigns, reminders; `stalled()` drives the "cron isn't running" notice. `alerts.py` stores
+  alerts and emails them (campaign addresses → `ALERT_EMAIL` → admin only). `campaign_form.py` is
+  the settings form.
 - `signals.py` — Anymail webhook receiver: records clicks/opens (`EngagementEvent`, deduped on
   Mailgun event id, test-sends ignored), auto-unsubscribes hard bounces/complaints, IP-scrub
   on subscriber delete.
 - `admin_views.py` + `wagtail_hooks.py` + `templates/prblm_mailer/*` — Newsletters/Subscribers
   snippets, the Send page (preview, test, audience, engagement panel), confirm/duplicate,
   `DELIVERY`-aware success messages.
-- `management/commands/` — `mailgun_doctor` (diagnose the live setup end-to-end),
+- `management/commands/` — `send_scheduled`, `setup_cron` (installs its cron job), `mailgun_doctor` (diagnose the live setup end-to-end),
   `simulate_mailgun_click` (post a real signed click webhook locally), `import_subscribers` /
   `export_subscribers` (CSV).
 - `checks.py` — Django system checks: `E001` if `SITE_ID` missing, `W001` if
@@ -164,7 +171,7 @@ PRBLM_MAILER = {"NEWSLETTER_SLUG": "main", "FROM_EMAIL": "...", "FROM_NAME": "..
 - **Always run on both ends of the range** before trusting a change: Wagtail 6.0 + Django 5.0
   and Wagtail 8.1 + Django 6.1 (+ django-newsletter 1.3), ideally Wagtail 7 + Django 5.2 too.
   `uv venv -p 3.12` + `uv pip install -e . "wagtail>=6.0,<6.1" "Django>=5.0,<5.1"` builds one
-  in seconds. Current count: 205 tests, green on all three (the 4 Django 6.1-only tests skip
+  in seconds. Current count: 298 tests, green on all three (the 4 Django 6.1-only tests skip
   on older Django).
 - Wagtail caches renditions by image pk and SQLite reuses pks after a test's rollback — an
   image test that compares formats must `cache.clear()` in `setUp`.
@@ -335,12 +342,52 @@ Django 5.0–6.1 / django-newsletter 1.2–1.3.
   answer its URL deliberately, and crawl every `prblm_mailer` admin URL (reverse each name in
   the resolver, GET it as a superuser, assert < 500) before a release.
 
+## 0.7.0b1 changes (scheduling, templates, campaigns)
+Spec settled with the user on 2026-12-26; user-facing rules are in `docs/campaigns.md`.
+- **A campaign email is a `Broadcast`** with `campaign` + `position`, so editor/preview/test/stats
+  are reused. It is hidden from the Newsletters listing, and `send_broadcast` refuses it.
+- **`Delivery` rows are written before the mail call**, unique per (broadcast, subscription).
+  That is the whole double-send defence; the scheduler lock is only politeness. An error that
+  doesn't *prove* nothing left (`_surely_not_sent`) marks them `unknown`, and only a person can
+  release those (`forget_unknown`).
+- **Only a paused/draft campaign is editable, and only a fully ready one runs**, so `run()` never
+  meets an unfinished email. Enforce that at the URL, not by hiding buttons.
+- **`send_date` (planned day) ≠ `scheduled_at` (moment).** "Send the missed one now" moves only
+  the moment. A repeating campaign's delay lives in `shift_days`, so replanning on the next
+  resume doesn't undo it.
+- **Late joiners pace from the day their last email really went** (`last_on`), never a planned
+  day. That is what prevents a pile-up after an outage or a return to the group.
+- **Dates are computed as local dates + time of day in `TIME_ZONE`**, never by adding 24h, so
+  DST can't move them. Show them with `|site_time`: Wagtail activates the admin's own zone.
+- **django-newsletter's `UpdateForm` saves the name too**, so a template that omits `name_field`
+  erases it on confirm. Test such pages by posting exactly what the form renders.
+- **One menu entry** (`MailerViewSetGroup`, "Prblm Mailer": the user chose the plugin's name).
+- **Conditional settings fields are ruled twice**: `campaign_form.js` hides them and
+  `CampaignForm._unused_fields` ignores them. Change both together, or a hidden field can fail
+  validation where nobody sees it.
+- **`setup_cron` tries the job in a cron-like environment before adding it**, because cron lacks
+  the site's env vars and a settings fallback could quietly use another database. It never writes
+  after failing to *read* the crontab, and never puts env values in it. Tests use a stand-in
+  crontab; never run it against a developer's real one.
+- **`audience_lost`**: an empty group choice means "everyone", so deleting the last group would
+  have widened an email to the whole list. `signals.py` sets the flag, `audience.resolve` then
+  returns nobody, and only an explicit new choice clears it. (`pre_delete` notes who used the
+  group, `post_delete` acts: in a bulk delete the other groups still exist at `pre_delete`.)
+- **`delete_block`** (models) + the `before_delete_snippet` hook refuse deleting what is in use;
+  Wagtail calls that hook for single and bulk deletes alike.
+- The scheduler lock is refreshed per batch in `deliver`, or a send over 30 minutes lets a second
+  run in and its unique-row clash pauses the campaign.
+- These came from an end-to-end simulation (2026-12-26): random campaigns through the real views
+  and command on a fake clock, judged by independent rules, with crashes that skip `finally`.
+- Migrations `0004` and `0005` generated on Wagtail 6.
+- `--parallel` test runs need `tblib` to show failures.
+
 ## Open / deferred items
 - ~~Wheel packaging~~ **done** (2026-09-08): `[tool.setuptools.package-data]` in
   `pyproject.toml` + `MANIFEST.in`. Without it a built wheel shipped **zero** templates and no
   JS — an editable install hides this because it reads the source tree. Verify after any
   packaging change by building and counting: the wheel must contain every template, the
-  admin JS and the 30 social icon PNGs (28 templates + 31 static files at 0.5.1b1).
+  admin JS and the 30 social icon PNGs (33 templates + 33 static files at 0.7.0b1).
 - Optional niceties discussed but not built: a **StreamField signup block** + public
   subscribe view, **async sending** for very large lists, a **preference centre**, a
   **view-in-browser** link.

@@ -24,6 +24,7 @@ PRBLM_MAILER = {
     "DELIVERY": "mailgun",
     "LOCAL_SMTP_HOST": "localhost",
     "LOCAL_SMTP_PORT": 1025,
+    "ALERT_EMAIL": "editor@example.com",
 }
 ```
 
@@ -37,6 +38,7 @@ PRBLM_MAILER = {
 | `DELIVERY` | see below | `"dry_run"`, `"console"`, `"local"` or `"mailgun"` — [delivery modes](delivery-and-mailgun.md). |
 | `LOCAL_SMTP_HOST` | `"localhost"` | Where `local` mode sends. |
 | `LOCAL_SMTP_PORT` | `1025` | Port for `local` mode (mailcrab/mailpit's default). |
+| `ALERT_EMAIL` | `""` | Who is emailed about failed, held or due-soon sends when a campaign names nobody: one address or a list. Blank = shown in the admin only. |
 | `DRY_RUN` | `None` | Older alias: `True` means `DELIVERY = "dry_run"`. Prefer `DELIVERY`. |
 
 When `DELIVERY` isn't set, it is `"dry_run"` if `DEBUG` (or `DRY_RUN`) is on, and `"mailgun"`
@@ -68,6 +70,7 @@ otherwise fail silently.
 | `prblm_mailer.W002` | The Site domain is still `example.com`; confirmation links point nowhere. | Set `WAGTAILADMIN_BASE_URL` (fixed on the next signup), or set the domain by hand. |
 | `prblm_mailer.W003` | `NEWSLETTER_USE_HTTPS` is on but the site is http; the link won't open. | `NEWSLETTER_USE_HTTPS = not DEBUG` |
 | `prblm_mailer.W004` | The newsletter URLs aren't mounted, or something else answers them (usually Wagtail's catch-all placed first). | Mount the bundle above `include(wagtail_urls)`. |
+| `prblm_mailer.W005` | `USE_TZ` is off, so campaigns and scheduled newsletters are unavailable. | `USE_TZ = True` |
 
 ## URLs
 
@@ -91,6 +94,8 @@ hooks and live under `/admin/`.
 | Command | What it does |
 |---|---|
 | `import_subscribers FILE [--dry-run] [--confirmed] [--map FIELD=COLUMN] [--newsletter SLUG]` | Import a CSV — [details](subscribers.md#from-the-command-line). |
+| `send_scheduled [--check]` | Send scheduled newsletters and campaign emails that are due. It has to run every few minutes — [details](campaigns.md#set-up-the-scheduler). |
+| `setup_cron [--status \| --print \| --remove] [--env-file FILE]` | Add the cron job that does that, on a server with cron — [details](campaigns.md#your-own-server-or-vps). |
 | `export_subscribers [--output FILE] [--newsletter SLUG]` | Export the list as CSV. |
 | `mailgun_doctor [--probe]` | Check the Mailgun setup end to end — [details](delivery-and-mailgun.md#going-live-with-mailgun). |
 | `simulate_mailgun_click [--broadcast ID] [--subscriber ID] [--url URL] [--event-id X]` | Post a signed test click to your own webhook — [details](tracking.md#testing-it-locally). |

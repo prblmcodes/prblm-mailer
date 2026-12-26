@@ -1,0 +1,35 @@
+{% extends "wagtailadmin/base.html" %}
+{% load prblm_mailer_tags %}
+{% block titletag %}Resume: {{ campaign.name }}{% endblock %}
+{% block content %}
+  {% include "wagtailadmin/shared/header.html" with title="Resume campaign" subtitle=campaign.name icon="calendar-alt" %}
+  <div class="nice-padding" style="max-width:760px;">
+    <form method="post">
+      {% csrf_token %}
+      {% if missed %}
+        <h2>{{ missed|length }} email{{ missed|pluralize }} should have gone out while it was paused</h2>
+        <ul>{% for email in missed %}<li>{{ email.subject }} <span class="help">({{ email.planned|site_time }})</span></li>{% endfor %}</ul>
+        <p>What should happen to {{ missed|pluralize:"it,them" }}?</p>
+
+        <p><label><input type="radio" name="choice" value="shift" required>
+          <strong>Move the remaining dates back.</strong> Nothing is lost and the gaps stay the same.</label></p>
+        <ul style="margin-left:1.5rem;">{% for email in shifted %}<li>{{ email.subject }}: {{ email.planned|site_time }}</li>{% endfor %}</ul>
+
+        <p><label><input type="radio" name="choice" value="now">
+          <strong>Send {{ missed|pluralize:"it,them" }} now.</strong> The other dates stay as they are.
+          {% if missed|length > 1 %}People get all {{ missed|length }} at once.{% endif %}</label></p>
+
+        <p><label><input type="radio" name="choice" value="skip">
+          <strong>Skip {{ missed|pluralize:"it,them" }}.</strong> Nobody else gets {{ missed|pluralize:"it,them" }}, including people who join later.</label></p>
+      {% else %}
+        <p>Nothing was missed, so the dates stay as they are.</p>
+      {% endif %}
+      {% if problems %}
+        <div class="help-block help-critical"><p>Fix these before resuming:</p>
+          <ul>{% for problem in problems %}<li>{{ problem }}</li>{% endfor %}</ul></div>
+      {% endif %}
+      <a href="{% url 'prblm_mailer_campaign' campaign.pk %}" class="button button-secondary">&larr; Back</a>
+      <button type="submit" class="button">Resume campaign</button>
+    </form>
+  </div>
+{% endblock %}

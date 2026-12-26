@@ -1,4 +1,6 @@
 """django-newsletter's public pages: mounted, reachable, and wearing our styling."""
+import re
+
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
@@ -95,6 +97,28 @@ class ActivatePageTests(TestCase):
         self.assertEqual(resp.status_code, 302)
         self.sub.refresh_from_db()
         self.assertTrue(self.sub.subscribed)
+
+    def _submit_as_a_browser(self, url):
+        """Post every field the page's own form renders, as a visitor's click would."""
+        html = self.client.get(url).content.decode()
+        form = html[html.index('<form enctype'):html.index("</form>")]
+        data = {}
+        for tag in re.findall(r"<input[^>]+>", form):
+            attrs = dict(re.findall(r'(\w+)="([^"]*)"', tag))
+            data[attrs["name"]] = attrs.get("value", "")
+        return self.client.post(url, data)
+
+    def test_confirming_and_unsubscribing_keep_the_name(self):
+        Subscription.objects.filter(pk=self.sub.pk).update(name_field="Fay Lind")
+        self._submit_as_a_browser(self.sub.subscribe_activate_url())
+        self.sub.refresh_from_db()
+        self.assertTrue(self.sub.subscribed)
+        self.assertEqual(self.sub.name_field, "Fay Lind")
+
+        self._submit_as_a_browser(self.sub.unsubscribe_activate_url())
+        self.sub.refresh_from_db()
+        self.assertTrue(self.sub.unsubscribed)
+        self.assertEqual(self.sub.name_field, "Fay Lind")
 
     def test_already_confirmed_link_says_so_instead_of_reoffering(self):
         Subscription.objects.filter(pk=self.sub.pk).update(subscribed=True)

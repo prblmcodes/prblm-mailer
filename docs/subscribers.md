@@ -28,7 +28,7 @@ of that.
 
 ## The Subscribers admin
 
-**Subscribers** in the admin menu lists everyone with their name, status (*Confirmed*,
+**Prblm Mailer → Subscribers** lists everyone with their name, status (*Confirmed*,
 *Pending confirmation* or *Unsubscribed*), groups and subscribe date. You can search it, delete people, and
 use **Import CSV** and **Export CSV** in the header.
 
